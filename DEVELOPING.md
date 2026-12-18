@@ -5,10 +5,53 @@ installation, use the [README](README.md).
 
 ## Local build and installation
 
-Teamute’s local build is signed with an available **Apple Development**
-identity so macOS can retain its Accessibility trust for the installed app.
-The build script discovers that identity, or you can supply
-`TEAMUTE_SIGNING_IDENTITY` explicitly.
+Teamute’s local build requires a stable certificate-backed code-signing identity
+so macOS can retain its Accessibility trust across rebuilds. `build-teamute.sh`
+selects the first valid identity available in this order:
+
+1. `TEAMUTE_SIGNING_IDENTITY` (if set, as an exact identity name or SHA-1 hash)
+2. **Teamute Local Signing** (a local self-signed code-signing certificate in your login Keychain)
+3. **Apple Development**
+4. **Developer ID Application**
+
+To create and trust a 10-year `Teamute Local Signing` certificate in your login
+Keychain (no Apple Developer account required):
+
+```sh
+tmpdir="$(mktemp -d)"
+trap 'rm -rf "$tmpdir"' EXIT
+cat > "$tmpdir/cert.cnf" <<'EOF'
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+
+[dn]
+CN = Teamute Local Signing
+
+[ext]
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, codeSigning
+basicConstraints = critical, CA:FALSE
+subjectKeyIdentifier = hash
+EOF
+pass="$(/usr/bin/openssl rand -hex 16)"
+/usr/bin/openssl req -x509 -newkey rsa:2048 -nodes \
+  -keyout "$tmpdir/key.pem" -out "$tmpdir/cert.pem" \
+  -days 3650 -sha256 -config "$tmpdir/cert.cnf"
+/usr/bin/openssl pkcs12 -export \
+  -inkey "$tmpdir/key.pem" -in "$tmpdir/cert.pem" \
+  -out "$tmpdir/cert.p12" -passout "pass:$pass"
+security import "$tmpdir/cert.p12" \
+  -k "$HOME/Library/Keychains/login.keychain-db" \
+  -f pkcs12 -P "$pass" -T /usr/bin/codesign -T /usr/bin/security
+security add-trusted-cert -r trustRoot -p codeSign \
+  -k "$HOME/Library/Keychains/login.keychain-db" "$tmpdir/cert.pem"
+```
+
+The `security add-trusted-cert` step prompts for Touch ID or your macOS account
+password. Confirm the identity is available with
+`security find-identity -v -p codesigning`.
 
 ```sh
 ./build-teamute.sh
@@ -19,6 +62,12 @@ open /Applications/Teamute.app
 `install-teamute.sh` stops only the running Teamute executable at the installed
 path, validates the bundle identity, and replaces `/Applications/Teamute.app`.
 It will not replace a different application.
+
+Switching signing identities (for example, from an ad-hoc build or an Apple
+Development certificate to `Teamute Local Signing`) changes the app’s designated
+requirement once. Re-enable **Teamute** in **System Settings → Privacy &
+Security → Accessibility** after installing; if macOS retains a stale entry, run
+`tccutil reset Accessibility local.teamute.app` before re-enabling it.
 
 ## Verification and live-call diagnostics
 
