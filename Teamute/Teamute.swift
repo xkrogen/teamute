@@ -31,9 +31,39 @@ struct PTTCoordinator { var held=false; var pendingCall:Int?; var unmutedCall:In
  static func tests()->Bool {var p=PTTCoordinator();guard p.press(1,muted:true)==1,p.release()==nil,p.unmuteFinished(1,succeeded:true)==1,p.beginRestore(1) else{return false};var initiallyUnmuted=PTTCoordinator();guard initiallyUnmuted.press(1,muted:false)==nil else{return false};var repeated=PTTCoordinator();guard repeated.press(1,muted:true) != nil,repeated.press(1,muted:true)==nil else{return false};var changed=PTTCoordinator();guard changed.press(1,muted:true) != nil,changed.unmuteFinished(1,succeeded:true)==nil,changed.release()==1,!changed.beginRestore(2),changed.beginRestore(1) else{return false};return AX.resolverTests()}
 }
 struct RefreshCoordinator {var queued=false;mutating func begin(busy:Bool)->Bool{guard !busy,!queued else{return false};queued=true;return true};mutating func finish(){queued=false};static func tests()->Bool {var r=RefreshCoordinator();guard r.begin(busy:false),!r.begin(busy:false),!r.begin(busy:true) else{return false};r.finish();return r.begin(busy:false)}}
+enum StatusAction: Equatable { case audio, camera }
+enum StatusClickRouter {
+ static let clickMargin: CGFloat = 8
+ /// Prefer the screen mouse position when it lies on the status button: macOS can
+ /// synthesize `event.locationInWindow` at the button midpoint for status-item clicks.
+ static func clickPoint(mousePointInButton:NSPoint?,eventPointInButton:NSPoint?,buttonBounds:NSRect)->NSPoint? {
+  let tolerant=buttonBounds.insetBy(dx:-clickMargin,dy:-clickMargin)
+  if let mousePointInButton,tolerant.contains(mousePointInButton) { return mousePointInButton }
+  return eventPointInButton
+ }
+ static func action(mousePointInButton:NSPoint?,eventPointInButton:NSPoint?,buttonBounds:NSRect,imageRect:NSRect)->StatusAction? {
+  guard let point=clickPoint(mousePointInButton:mousePointInButton,eventPointInButton:eventPointInButton,buttonBounds:buttonBounds) else { return nil }
+  let splitX=imageRect.width > 0 ? imageRect.midX : buttonBounds.midX
+  return point.x < splitX ? .audio : .camera
+ }
+ static func tests()->Bool {
+  let bounds=NSRect(x:0,y:0,width:44,height:22), imageRect=NSRect(x:0,y:2,width:44,height:18)
+  let paddedBounds=NSRect(x:0,y:0,width:52,height:22), offsetImageRect=NSRect(x:6,y:2,width:44,height:18)
+  guard action(mousePointInButton:NSPoint(x:10,y:11),eventPointInButton:NSPoint(x:22,y:11),buttonBounds:bounds,imageRect:imageRect) == .audio else { return false }
+  guard action(mousePointInButton:NSPoint(x:34,y:11),eventPointInButton:NSPoint(x:22,y:11),buttonBounds:bounds,imageRect:imageRect) == .camera else { return false }
+  guard action(mousePointInButton:NSPoint(x:-4,y:11),eventPointInButton:NSPoint(x:22,y:11),buttonBounds:bounds,imageRect:imageRect) == .audio else { return false }
+  guard action(mousePointInButton:NSPoint(x:48,y:11),eventPointInButton:NSPoint(x:22,y:11),buttonBounds:bounds,imageRect:imageRect) == .camera else { return false }
+  guard action(mousePointInButton:NSPoint(x:200,y:200),eventPointInButton:NSPoint(x:10,y:11),buttonBounds:bounds,imageRect:imageRect) == .audio else { return false }
+  guard action(mousePointInButton:nil,eventPointInButton:NSPoint(x:34,y:11),buttonBounds:bounds,imageRect:imageRect) == .camera else { return false }
+  guard action(mousePointInButton:NSPoint(x:27,y:11),eventPointInButton:nil,buttonBounds:paddedBounds,imageRect:offsetImageRect) == .audio else { return false }
+  guard action(mousePointInButton:NSPoint(x:29,y:11),eventPointInButton:nil,buttonBounds:paddedBounds,imageRect:offsetImageRect) == .camera else { return false }
+  guard action(mousePointInButton:nil,eventPointInButton:nil,buttonBounds:bounds,imageRect:imageRect) == nil else { return false }
+  return true
+ }
+}
 final class Prefs { let d=UserDefaults.standard; func get(_ k:String)->Shortcut? { d.data(forKey:k).flatMap {try? JSONDecoder().decode(Shortcut.self,from:$0)} }; func set(_ v:Shortcut?,_ k:String){ if let v {d.set(try? JSONEncoder().encode(v),forKey:k)} else {d.removeObject(forKey:k)} }; var audio:Shortcut {get{get("audio") ?? .audio}set{set(newValue,"audio")}}; var video:Shortcut {get{get("video") ?? .video}set{set(newValue,"video")}}; var ptt:Shortcut? {get{get("ptt")}set{set(newValue,"ptt")}} }
 
-@main enum Main { static func main() { if CommandLine.arguments.contains("--self-test") { let ok=Shortcut.audio.text=="⇧⌘A" && Shortcut.video.text=="⇧⌘Z" && Shortcut(key:49,mods:UInt32(shiftKey)).text=="⇧Space" && Shortcut.modifierText(UInt32(cmdKey|optionKey))=="⌥⌘" && PTTCoordinator.tests() && RefreshCoordinator.tests() && AX.shortcutTests(); print("state-safety-tests=\(ok ? "passed":"failed")"); return }; if CommandLine.arguments.contains("--render-settings") { let a=NSApplication.shared;let c=Controller();let settings=SettingsWindow(c);settings.window?.makeKeyAndOrderFront(nil);a.activate(ignoringOtherApps:true);RunLoop.current.run(until:Date().addingTimeInterval(0.2));guard let view=settings.window?.contentView else{exit(1)};view.layoutSubtreeIfNeeded();let rep=view.bitmapImageRepForCachingDisplay(in:view.bounds)!;view.cacheDisplay(in:view.bounds,to:rep);try? rep.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:"/tmp/teamute-settings.png"));print("settings-render=/tmp/teamute-settings.png");withExtendedLifetime(a){};return }; if CommandLine.arguments.contains("--probe") { print("trusted=\(AXIsProcessTrusted()) availability=\(AX.discover().0)"); return }; if CommandLine.arguments.contains("--verify-camera") { guard let before=AX.camera(),let after=AX.toggleCam(before),let restored=AX.toggleCam(after),restored.on==before.on else {print("camera-validation=failed");return};print("camera-validation=passed baseline=\(before.on ? "on":"off")");return }; if CommandLine.arguments.contains("--verify-ptt") { let before=AX.discover();guard case .muted=before.0,let c=before.1 else {print("ptt-validation=skipped-not-muted");return};let unmuted=AX.toggle(c);guard case .unmuted=unmuted.0,let u=unmuted.1 else {print("ptt-validation=failed-unmute");return};let restored=AX.toggle(u);guard restored.0 == .muted else {print("ptt-validation=failed-restore");return};print("ptt-validation=passed baseline=muted");return }; let a=NSApplication.shared; let x=Delegate(); a.delegate=x; a.run(); withExtendedLifetime(x){} } }
+@main enum Main { static func main() { if CommandLine.arguments.contains("--self-test") { let ok=Shortcut.audio.text=="⇧⌘A" && Shortcut.video.text=="⇧⌘Z" && Shortcut(key:49,mods:UInt32(shiftKey)).text=="⇧Space" && Shortcut.modifierText(UInt32(cmdKey|optionKey))=="⌥⌘" && PTTCoordinator.tests() && RefreshCoordinator.tests() && StatusClickRouter.tests() && AX.shortcutTests(); print("state-safety-tests=\(ok ? "passed":"failed")"); return }; if CommandLine.arguments.contains("--render-settings") { let a=NSApplication.shared;let c=Controller();let settings=SettingsWindow(c);settings.window?.makeKeyAndOrderFront(nil);a.activate(ignoringOtherApps:true);RunLoop.current.run(until:Date().addingTimeInterval(0.2));guard let view=settings.window?.contentView else{exit(1)};view.layoutSubtreeIfNeeded();let rep=view.bitmapImageRepForCachingDisplay(in:view.bounds)!;view.cacheDisplay(in:view.bounds,to:rep);try? rep.representation(using:.png,properties:[:])?.write(to:URL(fileURLWithPath:"/tmp/teamute-settings.png"));print("settings-render=/tmp/teamute-settings.png");withExtendedLifetime(a){};return }; if CommandLine.arguments.contains("--probe") { print("trusted=\(AXIsProcessTrusted()) availability=\(AX.discover().0)"); return }; if CommandLine.arguments.contains("--verify-camera") { guard let before=AX.camera(),let after=AX.toggleCam(before),let restored=AX.toggleCam(after),restored.on==before.on else {print("camera-validation=failed");return};print("camera-validation=passed baseline=\(before.on ? "on":"off")");return }; if CommandLine.arguments.contains("--verify-ptt") { let before=AX.discover();guard case .muted=before.0,let c=before.1 else {print("ptt-validation=skipped-not-muted");return};let unmuted=AX.toggle(c);guard case .unmuted=unmuted.0,let u=unmuted.1 else {print("ptt-validation=failed-unmute");return};let restored=AX.toggle(u);guard restored.0 == .muted else {print("ptt-validation=failed-restore");return};print("ptt-validation=passed baseline=muted");return }; let a=NSApplication.shared; let x=Delegate(); a.delegate=x; a.run(); withExtendedLifetime(x){} } }
 final class Delegate:NSObject,NSApplicationDelegate { let c=Controller(); func applicationDidFinishLaunching(_ n:Notification){c.start()}; func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool)->Bool {c.settings();return true};func applicationWillTerminate(_ n:Notification){c.stop()} }
 
 /// The enclosing status button owns pointer routing; the two child buttons
@@ -58,7 +88,17 @@ final class Controller:NSObject {
   q.sync { if let call {let r=AX.discover();if let c=r.1,c.call==call,!c.muted { _=AX.toggle(c) }} }
  }
  func setupPair(){guard let host=item.button else{return};host.isEnabled=true;host.target=self;host.action=#selector(statusClick);host.imagePosition = .imageOnly;host.sendAction(on:[.leftMouseUp,.rightMouseUp])}
- @objc func statusClick(){guard let event=NSApp.currentEvent else{return};if event.type == .rightMouseUp {menu();return};guard let host=item.button else{return};let point=host.convert(event.locationInWindow,from:nil);point.x < host.bounds.midX ? audio() : camera()}
+ @objc func statusClick(){
+  guard let event=NSApp.currentEvent else{return}
+  if event.type == .rightMouseUp {menu();return}
+  guard let host=item.button else{return}
+  let window=host.window
+  let mousePointInButton=window.map { host.convert($0.convertPoint(fromScreen:NSEvent.mouseLocation),from:nil) }
+  let eventPointInButton=(window == nil || event.window === window) ? host.convert(event.locationInWindow,from:nil) : nil
+  let imageRect=host.cell?.imageRect(forBounds:host.bounds) ?? .zero
+  guard let action=StatusClickRouter.action(mousePointInButton:mousePointInButton,eventPointInButton:eventPointInButton,buttonBounds:host.bounds,imageRect:imageRect) else {return}
+  switch action { case .audio: audio(); case .camera: camera() }
+ }
  func menu(){let m=NSMenu();let active = state == .muted || state == .unmuted;let teams:String=switch state {case .muted,.unmuted:"Teams detected; call active";case .inactive: AX.app() == nil ? "Teams not detected" : "Teams detected; no call active";case .unavailable(let reason):"Teams unavailable: \(reason)"};let status=m.addItem(withTitle:teams,action:nil,keyEquivalent:"");status.isEnabled=false;if active {let audioItem=m.addItem(withTitle:"Audio: \(label(state))",action:nil,keyEquivalent:"");audioItem.isEnabled=false;let video=m.addItem(withTitle:"Video: \(cam?.on == true ? "on":cam == nil ? "unavailable":"off")",action:nil,keyEquivalent:"");video.isEnabled=false;m.addItem(.separator());let a=m.addItem(withTitle:"Toggle Audio (\(prefs.audio.text))",action:#selector(audio),keyEquivalent:"");a.target=self;let v=m.addItem(withTitle:"Toggle Video (\(prefs.video.text))",action:#selector(camera),keyEquivalent:"");v.target=self;v.isEnabled=cam != nil};m.addItem(.separator());let settings=m.addItem(withTitle:"Settings…",action:#selector(settings),keyEquivalent:"");settings.target=self;let quit=m.addItem(withTitle:"Quit Teamute",action:#selector(quit),keyEquivalent:"");quit.target=self;m.addItem(.separator());let version=m.addItem(withTitle:"Teamute v\(Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "0.0.0")",action:nil,keyEquivalent:"");version.isEnabled=false;if let host=item.button {m.popUp(positioning:nil,at:NSPoint(x:0,y:host.bounds.height),in:host)}}
  @objc func quit(){NSApp.terminate(nil)}
  func label(_ s:State)->String{switch s{case .muted:return "muted";case .unmuted:return "unmuted";case .inactive:return "no active call";case .unavailable(let x):return x}}
